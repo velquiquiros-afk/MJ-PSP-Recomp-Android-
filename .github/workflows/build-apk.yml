@@ -26,20 +26,23 @@ jobs:
         run: |
           set -e
           SDK_PATH="/usr/local/lib/android/sdk"
-          mkdir -p out obj lib/arm64-v8a assets res/mipmap-hdpi res/mipmap-mdpi res/mipmap-xhdpi res/mipmap-xxhdpi
+          mkdir -p out obj lib/arm64-v8a assets res/drawable
 
-          python3 -c "
-          import struct, zlib
-          def png(w, h, rgba):
-              raw = b''.join(b'\x00' + bytes(rgba) for _ in range(h))
-              def chunk(t, d):
-                  c = t + d
-                  return struct.pack('>I', len(d)) + c + struct.pack('>I', zlib.crc32(c) & 0xffffffff)
-              return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
-          data = png(48, 48, (35, 35, 40, 255))
-          for d in ['res/mipmap-hdpi', 'res/mipmap-mdpi', 'res/mipmap-xhdpi', 'res/mipmap-xxhdpi']:
-              open(f'{d}/ic_launcher.png', 'wb').write(data)
-          "
+          cat << 'EOF' > res/drawable/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="48"
+              android:viewportHeight="48">
+              <path
+                  android:fillColor="#1E1E24"
+                  android:pathData="M0,0h48v48h-48z" />
+              <path
+                  android:fillColor="#D4AF37"
+                  android:pathData="M12,34V14h4l8,11l8,-11h4v20h-4V20l-8,11l-8,-11v14z" />
+          </vector>
+          EOF
 
           cat << 'EOF' > AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -53,7 +56,7 @@ jobs:
 
               <application
                   android:label="MJ Experience"
-                  android:icon="@mipmap/ic_launcher"
+                  android:icon="@drawable/ic_launcher"
                   android:hasCode="false"
                   android:extractNativeLibs="true">
                   <activity
@@ -71,15 +74,25 @@ jobs:
           EOF
 
           ANDROID_JAR=$(find "$SDK_PATH/platforms" -name "android.jar" | sort -V | tail -n 1)
-          AAPT2=$(find "$SDK_PATH/build-tools" -name "aapt2" | sort -V | tail -n 1)
+          AAPT2=$(find "$SDK_PATH/build-tools" -name "aapt2" | grep -vE 'alpha|beta|rc|preview' | sort -V | tail -n 1)
+          [ -n "$AAPT2" ] || AAPT2=$(find "$SDK_PATH/build-tools" -name "aapt2" | sort -V | tail -n 1)
 
-          "$AAPT2" compile --dir res -o obj/res.zip
-          "$AAPT2" link \
+          if [ -n "$AAPT2" ] && "$AAPT2" compile --dir res -o obj/res.zip && "$AAPT2" link \
             -o out/base.apk \
             -I "$ANDROID_JAR" \
             --manifest AndroidManifest.xml \
             -R obj/res.zip \
-            --auto-add-overlay
+            --auto-add-overlay; then
+            echo "APK base generado con aapt2: $AAPT2"
+          else
+            echo "Usando aapt tradicional..."
+            AAPT=$(find "$SDK_PATH/build-tools" -name "aapt" | sort -V | tail -n 1)
+            "$AAPT" package -f -m \
+              -M AndroidManifest.xml \
+              -S res \
+              -I "$ANDROID_JAR" \
+              -F out/base.apk
+          fi
 
       - name: Compilar y enlazar librería nativa
         run: |
@@ -112,4 +125,33 @@ jobs:
           cp out/base.apk out/unsigned.apk
           zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
 
-          if [ -d
+          if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
+            (cd assets && zip -r ../out/unsigned.apk .)
+          fi
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore out/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks out/debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out out/mj-native-debug.apk \
+            out/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify out/mj-native-debug.apk
+
+      - name: Subir APK compilado
+        uses: actions/upload-artifact@v4
+        with:
+          name: mj-native-apk
+          path: out/mj-native-debug.apk
+          if-no-files-found: error
