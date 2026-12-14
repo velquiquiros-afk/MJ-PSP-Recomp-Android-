@@ -171,7 +171,6 @@ void android_main(struct android_app* state) {
         }
 
         if (state->window && !gl_ready) {
-            trace_log("[Main] 3. Inicializando EGL");
             display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
             eglInitialize(display, nullptr, nullptr);
             const EGLint attribs[] = {
@@ -182,30 +181,48 @@ void android_main(struct android_app* state) {
             };
             EGLConfig cfg = nullptr; EGLint ncfg = 0;
             eglChooseConfig(display, attribs, &cfg, 1, &ncfg);
-            if (ncfg == 0 || !cfg) {
-                trace_log("[Main] ERROR: eglChooseConfig devolvio 0 configs");
-                continue;
-            }
             surface = eglCreateWindowSurface(display, cfg, state->window, nullptr);
-            const EGLint ctxAttr[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+            const EGLint ctxAttr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
             context = eglCreateContext(display, cfg, EGL_NO_CONTEXT, ctxAttr);
             eglMakeCurrent(display, surface, surface, context);
 
-            trace_log("[Main] 4. EGL y OpenGL ES 3 listos");
-            glGenVertexArrays(1, &vao);
-            glBindVertexArray(vao);
+            int32_t win_w = ANativeWindow_getWidth(state->window);
+            int32_t win_h = ANativeWindow_getHeight(state->window);
+            glViewport(0, 0, win_w, win_h);
+
             glGenTextures(1, &tex);
             glBindTexture(GL_TEXTURE_2D, tex);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 480, 272, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 
-            const char* vs = "#version 300 es\nconst vec2 p[4]=vec2[](vec2(-1,-1),vec2(1,-1),vec2(-1,1),vec2(1,1));const vec2 t[4]=vec2[](vec2(0,1),vec2(1,1),vec2(0,0),vec2(1,0));out vec2 uv;void main(){gl_Position=vec4(p[gl_VertexID],0,1);uv=t[gl_VertexID];}";
-            const char* fs = "#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D s;out vec4 c;void main(){c=texture(s,uv);}";
+            const char* vs = "attribute vec2 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); vUv = aUv; }";
+            const char* fs = "precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main(){ gl_FragColor = texture2D(uTex, vUv); }";
             GLuint v = glCreateShader(GL_VERTEX_SHADER); glShaderSource(v, 1, &vs, nullptr); glCompileShader(v);
             GLuint f = glCreateShader(GL_FRAGMENT_SHADER); glShaderSource(f, 1, &fs, nullptr); glCompileShader(f);
-            prog = glCreateProgram(); glAttachShader(prog, v); glAttachShader(prog, f); glLinkProgram(prog);
+            prog = glCreateProgram(); glAttachShader(prog, v); glAttachShader(prog, f);
+            glBindAttribLocation(prog, 0, "aPos");
+            glBindAttribLocation(prog, 1, "aUv");
+            glLinkProgram(prog);
             glUseProgram(prog);
+
+            static const float quad[] = {
+                -1.0f, -1.0f,  0.0f, 1.0f,
+                 1.0f, -1.0f,  1.0f, 1.0f,
+                -1.0f,  1.0f,  0.0f, 0.0f,
+                 1.0f,  1.0f,  1.0f, 0.0f
+            };
+            GLuint vbo = 0;
+            glGenBuffers(1, &vbo);
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+
             gl_ready = true;
         }
 

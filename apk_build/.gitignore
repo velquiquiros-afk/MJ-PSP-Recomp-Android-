@@ -1,0 +1,13 @@
+build/
+apk_build/
+iso_extracted/
+pspdecrypt/
+*.elf
+*.iso
+*.cso
+*.pbp
+*.apk
+*.o
+*.obj
+*.log
+.DS_Store
