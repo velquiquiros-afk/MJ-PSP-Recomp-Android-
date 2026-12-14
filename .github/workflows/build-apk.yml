@@ -20,7 +20,7 @@ jobs:
         run: |
           set -e
           SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          mkdir -p out obj lib/arm64-v8a assets res/mipmap-hdpi
+          mkdir -p out obj lib/arm64-v8a assets res/mipmap-hdpi res/mipmap-mdpi res/mipmap-xhdpi res/mipmap-xxhdpi
 
           python3 -c "
           import struct, zlib
@@ -30,7 +30,9 @@ jobs:
                   c = t + d
                   return struct.pack('>I', len(d)) + c + struct.pack('>I', zlib.crc32(c) & 0xffffffff)
               return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
-          open('res/mipmap-hdpi/ic_launcher.png', 'wb').write(png(48, 48, (30, 30, 30, 255)))
+          data = png(48, 48, (35, 35, 40, 255))
+          for d in ['res/mipmap-hdpi', 'res/mipmap-mdpi', 'res/mipmap-xhdpi', 'res/mipmap-xxhdpi']:
+              open(f'{d}/ic_launcher.png', 'wb').write(data)
           "
 
           cat << 'EOF' > AndroidManifest.xml
@@ -55,7 +57,7 @@ jobs:
                       <meta-data android:name="android.app.lib_name" android:value="main" />
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android:intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
               </application>
