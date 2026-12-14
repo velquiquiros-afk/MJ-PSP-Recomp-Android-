@@ -1,0 +1,11 @@
+iso_extracted/
+build/
+pspdecrypt/
+apk_build/out/
+apk_build/lib/
+apk_build/assets/
+*.apk
+*.keystore
+*.o
+EBOOT.elf
+EBOOT_reloc.elf
