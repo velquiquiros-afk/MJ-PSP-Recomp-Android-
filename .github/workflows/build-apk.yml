@@ -86,4 +86,151 @@ jobs:
             echo "APK base generado con aapt2: $AAPT2"
           else
             echo "Usando aapt tradicional..."
-            AAPT
+            AAPT=$(find "$SDK_PATH/build-tools" -name "aapt" | sort -V | tail -n 1)
+            "$AAPT" package -f -m \
+              -M AndroidManifest.xml \
+              -S res \
+              -I "$ANDROID_JAR" \
+              -F out/base.apk
+          fi
+
+      - name: Compilar y enlazar librería nativa
+        run: |
+          set -e
+          SDK_PATH="/usr/local/lib/android/sdk"
+          NDK_DIR=$(find "$SDK_PATH/ndk" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android21-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android21-clang++"
+
+          mkdir -p psprecomp obj/failed_logs
+
+          if [ ! -f "psprecomp/recomp_rt.h" ] && [ -z "$(find . -name 'recomp_rt.h' 2>/dev/null)" ]; then
+            cat << 'EOF' > psprecomp/recomp_rt.h
+          #pragma once
+          #include <stdint.h>
+          #include <stddef.h>
+          #include <stdbool.h>
+          #include <string.h>
+          #include <stdlib.h>
+
+          typedef int8_t   s8;
+          typedef uint8_t  u8;
+          typedef int16_t  s16;
+          typedef uint16_t u16;
+          typedef int32_t  s32;
+          typedef uint32_t u32;
+          typedef int64_t  s64;
+          typedef uint64_t u64;
+          typedef float    f32;
+          typedef double   f64;
+
+          typedef void (*recomp_func_t)(uint8_t* rdram, void* ctx);
+          EOF
+          fi
+
+          if [ ! -f "psprecomp/dispatch.h" ] && [ -z "$(find . -name 'dispatch.h' 2>/dev/null)" ]; then
+            cat << 'EOF' > psprecomp/dispatch.h
+          #pragma once
+          #include <stdint.h>
+
+          typedef void (*psp_dispatch_fn)(uint8_t* rdram, void* ctx);
+
+          static inline void psp_dispatch(uint32_t addr, uint8_t* rdram, void* ctx) {
+            (void)addr;
+            (void)rdram;
+            (void)ctx;
+          }
+          EOF
+          fi
+
+          INCLUDE_FLAGS="-I. -I./include -I./recompiled_mj"
+          for d in include src psprecomp runtime; do
+            if [ -d "$d" ]; then
+              INCLUDE_FLAGS="$INCLUDE_FLAGS -I./$d"
+            fi
+          done
+          export INCLUDE_FLAGS
+
+          SRCS_COUNT=$(find . -maxdepth 4 \( -name "*.cpp" -o -name "*.c" \) ! -path "./.git/*" ! -path "./build/*" ! -path "./apk_build/*" | wc -l)
+          if [ "$SRCS_COUNT" -eq 0 ]; then
+            echo "No se encontraron archivos C/C++ para compilar."
+            exit 1
+          fi
+
+          find . -maxdepth 4 \( -name "*.cpp" -o -name "*.c" \) \
+            ! -path "./.git/*" ! -path "./build/*" ! -path "./apk_build/*" \
+            | sort -V \
+            | xargs -d '\n' -n 1 -P "$(nproc)" bash -c '
+              f="$1"
+              safe_name=$(echo "$f" | tr "/." "__")
+              obj_file="obj/${safe_name}.o"
+              log_file="obj/failed_logs/${safe_name}.log"
+              if [[ "$f" == *.c ]]; then
+                "$CC" -O2 -fPIC $INCLUDE_FLAGS -c "$f" -o "$obj_file" >"$log_file" 2>&1 || true
+              else
+                "$CXX" -O2 -fPIC $INCLUDE_FLAGS -c "$f" -o "$obj_file" >"$log_file" 2>&1 || true
+              fi
+              if [ -f "$obj_file" ]; then
+                rm -f "$log_file"
+              fi
+            ' _
+
+          BUILT_COUNT=$(find obj -maxdepth 1 -name "*.o" | wc -l)
+          FAILED_COUNT=$(find obj/failed_logs -maxdepth 1 -name "*.log" | wc -l)
+          echo "Compilados correctamente: $BUILT_COUNT | Con errores: $FAILED_COUNT"
+
+          if [ "$FAILED_COUNT" -gt 0 ]; then
+            echo "=== LISTA DE ARCHIVOS CON ERROR (DEL PRIMERO AL ULTIMO) ==="
+            ls -1 obj/failed_logs/*.log | sort -V | while read -r lf; do
+              echo "--- $lf ---"
+              cat "$lf"
+            done
+          fi
+
+          if [ "$BUILT_COUNT" -eq 0 ]; then
+            echo "Ningún archivo objeto se pudo compilar."
+            exit 1
+          fi
+
+          "$CXX" -shared obj/*.o -llog -landroid -lGLESv3 -lEGL -lOpenSLES -lm -o lib/arm64-v8a/libmain.so
+
+      - name: Empaquetar, alinear y firmar APK
+        run: |
+          set -e
+          SDK_PATH="/usr/local/lib/android/sdk"
+          BUILD_TOOLS=$(find "$SDK_PATH/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
+
+          cp out/base.apk out/unsigned.apk
+          zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
+
+          if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
+            (cd assets && zip -r ../out/unsigned.apk .)
+          fi
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore out/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks out/debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out out/mj-native-debug.apk \
+            out/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify out/mj-native-debug.apk
+
+      - name: Subir APK compilado
+        uses: actions/upload-artifact@v4
+        with:
+          name: mj-native-apk
+          path: out/mj-native-debug.apk
+          if-no-files-found: error
