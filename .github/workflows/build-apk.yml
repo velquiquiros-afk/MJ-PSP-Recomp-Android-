@@ -93,17 +93,16 @@ jobs:
               -I "$ANDROID_JAR" \
               -F out/base.apk
           fi
+name: Build MJ Android APK
+on:workflow_dispatch:  push:
+branches: [ "main" ]
+jobs:  
 
-      name: Build MJ Android APK
-
-on:
-  push:
-    branches: [ "main" ]
-  workflow_dispatch:
-
-jobs:
   build-apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest      
+ 
+
+
 
     steps:
       - name: Clonar repositorio
