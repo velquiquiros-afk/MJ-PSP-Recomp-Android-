@@ -115,4 +115,50 @@ jobs:
               f="$1"
               obj_file="obj/$(echo "$f" | tr "/." "__").o"
               if [[ "$f" == *.c ]]; then
-                "$CC" -O2 -fPIC -c "$f" -o "$obj_file" else "$
+                "$CC" -O2 -fPIC -c "$f" -o "$obj_file"
+              else
+                "$CXX" -O2 -fPIC -c "$f" -o "$obj_file"
+              fi
+            ' _
+
+          "$CXX" -shared obj/*.o -llog -landroid -lGLESv3 -lEGL -lOpenSLES -lm -o lib/arm64-v8a/libmain.so
+
+      - name: Empaquetar, alinear y firmar APK
+        run: |
+          set -e
+          SDK_PATH="/usr/local/lib/android/sdk"
+          BUILD_TOOLS=$(find "$SDK_PATH/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
+
+          cp out/base.apk out/unsigned.apk
+          zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
+
+          if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
+            (cd assets && zip -r ../out/unsigned.apk .)
+          fi
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore out/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks out/debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out out/mj-native-debug.apk \
+            out/aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify out/mj-native-debug.apk
+
+      - name: Subir APK compilado
+        uses: actions/upload-artifact@v4
+        with:
+          name: mj-native-apk
+          path: out/mj-native-debug.apk
+          if-no-files-found: error
