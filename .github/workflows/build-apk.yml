@@ -93,101 +93,6 @@ jobs:
               -I "$ANDROID_JAR" \
               -F out/base.apk
           fi
-name: Build MJ Android APK
-on:workflow_dispatch:  push:
-branches: [ "main" ]
-jobs:  
-
-  build-apk:
-    runs-on: ubuntu-latest      
- 
-
-
-
-    steps:
-      - name: Clonar repositorio
-        uses: actions/checkout@v4
-
-      - name: Verificar NDK, Build-Tools y SDK preinstalados
-        run: |
-          set -e
-          SDK_PATH="/usr/local/lib/android/sdk"
-          echo "ANDROID_HOME=$SDK_PATH" >> $GITHUB_ENV
-          ls -la "$SDK_PATH/ndk"
-          ls -la "$SDK_PATH/build-tools"
-          ls -la "$SDK_PATH/platforms"
-
-      - name: Crear AndroidManifest.xml y APK base
-        run: |
-          set -e
-          SDK_PATH="/usr/local/lib/android/sdk"
-          mkdir -p out obj lib/arm64-v8a assets res/drawable
-
-          cat << 'EOF' > res/drawable/ic_launcher.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="48dp"
-              android:height="48dp"
-              android:viewportWidth="48"
-              android:viewportHeight="48">
-              <path
-                  android:fillColor="#1E1E24"
-                  android:pathData="M0,0h48v48h-48z" />
-              <path
-                  android:fillColor="#D4AF37"
-                  android:pathData="M12,34V14h4l8,11l8,-11h4v20h-4V20l-8,11l-8,-11v14z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="com.ubisoft.mjexperience.nativeport"
-              android:versionCode="1"
-              android:versionName="1.0">
-
-              <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
-              <uses-feature android:glEsVersion="0x00030000" android:required="true" />
-
-              <application
-                  android:label="MJ Experience"
-                  android:icon="@drawable/ic_launcher"
-                  android:hasCode="false"
-                  android:extractNativeLibs="true">
-                  <activity
-                      android:name="android.app.NativeActivity"
-                      android:exported="true"
-                      android:configChanges="orientation|keyboardHidden|screenSize">
-                      <meta-data android:name="android.app.lib_name" android:value="main" />
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
-
-          ANDROID_JAR=$(find "$SDK_PATH/platforms" -name "android.jar" | sort -V | tail -n 1)
-          AAPT2=$(find "$SDK_PATH/build-tools" -name "aapt2" | grep -vE 'alpha|beta|rc|preview' | sort -V | tail -n 1)
-          [ -n "$AAPT2" ] || AAPT2=$(find "$SDK_PATH/build-tools" -name "aapt2" | sort -V | tail -n 1)
-
-          if [ -n "$AAPT2" ] && "$AAPT2" compile --dir res -o obj/res.zip && "$AAPT2" link \
-            -o out/base.apk \
-            -I "$ANDROID_JAR" \
-            --manifest AndroidManifest.xml \
-            -R obj/res.zip \
-            --auto-add-overlay; then
-            echo "APK base generado con aapt2: $AAPT2"
-          else
-            echo "Usando aapt tradicional..."
-            AAPT=$(find "$SDK_PATH/build-tools" -name "aapt" | sort -V | tail -n 1)
-            "$AAPT" package -f -m \
-              -M AndroidManifest.xml \
-              -S res \
-              -I "$ANDROID_JAR" \
-              -F out/base.apk
-          fi
 
       - name: Compilar y enlazar librería nativa
         run: |
@@ -195,99 +100,19 @@ jobs:
           SDK_PATH="/usr/local/lib/android/sdk"
           NDK_DIR=$(find "$SDK_PATH/ndk" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CXX="$TOOLCHAIN/aarch64-linux-android21-clang++"
+          export CC="$TOOLCHAIN/aarch64-linux-android21-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android21-clang++"
 
-          SRCS=$(find . -maxdepth 3 \( -name "*.cpp" -o -name "*.c" \) ! -path "./.git/*" ! -path "./build/*" ! -path "./apk_build/*")
-          if [ -z "$SRCS" ]; then
+          SRCS_COUNT=$(find . -maxdepth 4 \( -name "*.cpp" -o -name "*.c" \) ! -path "./.git/*" ! -path "./build/*" ! -path "./apk_build/*" | wc -l)
+          if [ "$SRCS_COUNT" -eq 0 ]; then
             echo "No se encontraron archivos C/C++ para compilar."
             exit 1
           fi
 
-          for f in $SRCS; do
-            obj_file="obj/$(echo "$f" | tr '/.' '__').o"
-            "$CXX" -O2 -fPIC -c "$f" -o "$obj_file" &
-          done
-          wait
-
-          "$CXX" -shared obj/*.o -llog -landroid -lGLESv3 -lm -o lib/arm64-v8a/libmain.so
-
-      - name: Empaquetar, alinear y firmar APK
-        run: |
-          set -e
-          SDK_PATH="/usr/local/lib/android/sdk"
-          BUILD_TOOLS=$(find "$SDK_PATH/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
-
-          cp out/base.apk out/unsigned.apk
-          zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
-
-          if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
-            (cd assets && zip -r ../out/unsigned.apk .)
-          fi
-
-          "$BUILD_TOOLS/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
-
-          keytool -genkeypair -v \
-            -keystore out/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks out/debug.keystore \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --out out/mj-native-debug.apk \
-            out/aligned.apk
-
-          "$BUILD_TOOLS/apksigner" verify out/mj-native-debug.apk
-
-      - name: Subir APK compilado
-        uses: actions/upload-artifact@v4
-        with:
-          name: mj-native-apk
-          path: out/mj-native-debug.apk
-          if-no-files-found: error
-
-
-      - name: Empaquetar, alinear y firmar APK
-        run: |
-          set -e
-          SDK_PATH="/usr/local/lib/android/sdk"
-          BUILD_TOOLS=$(find "$SDK_PATH/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
-
-          cp out/base.apk out/unsigned.apk
-          zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
-
-          if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
-            (cd assets && zip -r ../out/unsigned.apk .)
-          fi
-
-          "$BUILD_TOOLS/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
-
-          keytool -genkeypair -v \
-            -keystore out/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks out/debug.keystore \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --out out/mj-native-debug.apk \
-            out/aligned.apk
-
-          "$BUILD_TOOLS/apksigner" verify out/mj-native-debug.apk
-
-      - name: Subir APK compilado
-        uses: actions/upload-artifact@v4
-        with:
-          name: mj-native-apk
-          path: out/mj-native-debug.apk
-          if-no-files-found: error
+          find . -maxdepth 4 \( -name "*.cpp" -o -name "*.c" \) \
+            ! -path "./.git/*" ! -path "./build/*" ! -path "./apk_build/*" \
+            -print0 | xargs -0 -n 1 -P "$(nproc)" bash -c '
+              f="$1"
+              obj_file="obj/$(echo "$f" | tr "/." "__").o"
+              if [[ "$f" == *.c ]]; then
+                "$CC" -O2 -fPIC -c "$f" -o "$obj_file" else "$
