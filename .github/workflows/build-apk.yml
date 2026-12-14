@@ -202,7 +202,7 @@ jobs:
           BUILD_TOOLS=$(find "$SDK_PATH/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
 
           cp out/base.apk out/unsigned.apk
-          zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
+          zip -r out/unsigned.apk lib
 
           if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
             (cd assets && zip -r ../out/unsigned.apk .)
