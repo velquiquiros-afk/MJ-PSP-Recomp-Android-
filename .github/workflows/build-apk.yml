@@ -13,13 +13,19 @@ jobs:
       - name: Clonar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar NDK, Build-Tools y SDK
-        uses: android-actions/setup-android@v3
+      - name: Verificar NDK, Build-Tools y SDK preinstalados
+        run: |
+          set -e
+          SDK_PATH="/usr/local/lib/android/sdk"
+          echo "ANDROID_HOME=$SDK_PATH" >> $GITHUB_ENV
+          ls -la "$SDK_PATH/ndk"
+          ls -la "$SDK_PATH/build-tools"
+          ls -la "$SDK_PATH/platforms"
 
       - name: Crear AndroidManifest.xml y APK base
         run: |
           set -e
-          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_PATH="/usr/local/lib/android/sdk"
           mkdir -p out obj lib/arm64-v8a assets res/mipmap-hdpi res/mipmap-mdpi res/mipmap-xhdpi res/mipmap-xxhdpi
 
           python3 -c "
@@ -64,31 +70,21 @@ jobs:
           </manifest>
           EOF
 
-          ANDROID_JAR="$SDK_PATH/platforms/android-33/android.jar"
-          [ -f "$ANDROID_JAR" ] || ANDROID_JAR=$(find "$SDK_PATH/platforms" -name "android.jar" | sort -V | tail -n 1)
-
+          ANDROID_JAR=$(find "$SDK_PATH/platforms" -name "android.jar" | sort -V | tail -n 1)
           AAPT2=$(find "$SDK_PATH/build-tools" -name "aapt2" | sort -V | tail -n 1)
-          if [ -n "$AAPT2" ] && [ -n "$ANDROID_JAR" ]; then
-            "$AAPT2" compile --dir res -o obj/res.zip
-            "$AAPT2" link \
-              -o out/base.apk \
-              -I "$ANDROID_JAR" \
-              --manifest AndroidManifest.xml \
-              -R obj/res.zip \
-              --auto-add-overlay
-          else
-            AAPT=$(find "$SDK_PATH/build-tools" -name "aapt" | sort -V | tail -n 1)
-            "$AAPT" package -f -m \
-              -M AndroidManifest.xml \
-              -S res \
-              -I "$ANDROID_JAR" \
-              -F out/base.apk
-          fi
+
+          "$AAPT2" compile --dir res -o obj/res.zip
+          "$AAPT2" link \
+            -o out/base.apk \
+            -I "$ANDROID_JAR" \
+            --manifest AndroidManifest.xml \
+            -R obj/res.zip \
+            --auto-add-overlay
 
       - name: Compilar y enlazar librería nativa
         run: |
           set -e
-          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_PATH="/usr/local/lib/android/sdk"
           NDK_DIR=$(find "$SDK_PATH/ndk" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CXX="$TOOLCHAIN/aarch64-linux-android21-clang++"
@@ -110,41 +106,10 @@ jobs:
       - name: Empaquetar, alinear y firmar APK
         run: |
           set -e
-          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_PATH="/usr/local/lib/android/sdk"
           BUILD_TOOLS=$(find "$SDK_PATH/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)
 
           cp out/base.apk out/unsigned.apk
           zip -r -j out/unsigned.apk lib/arm64-v8a/libmain.so
 
-          if [ -d "assets" ] && [ "$(ls -A assets)" ]; then
-            (cd assets && zip -r ../out/unsigned.apk .)
-          fi
-
-          "$BUILD_TOOLS/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
-
-          if [ ! -f out/debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore out/debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks out/debug.keystore \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --out out/mj-native-debug.apk \
-            out/aligned.apk
-
-          "$BUILD_TOOLS/apksigner" verify out/mj-native-debug.apk
-
-      - name: Subir APK compilado
-        uses: actions/upload-artifact@v4
-        with:
-          name: mj-native-apk
-          path: out/mj-native-debug.apk
-          if-no-files-found: error
+          if [ -d
